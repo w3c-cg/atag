@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -20,7 +20,12 @@ from html_to_minutes import (  # noqa: E402
     extract_speakers,
     output_filename,
 )
-from minutes_to_html import build_html_fragment, identify_source  # noqa: E402
+from minutes_to_html import (  # noqa: E402
+    build_html_fragment,
+    identify_source,
+    is_webvtt,
+    parse_recording_start,
+)
 
 DEFAULT_CONFIG_PATH = SCRIPT_DIR / "minutes_config.json"
 CONFIG_KEYS = ("input_dir", "template", "output_dir", "fragment_dir", "chair")
@@ -92,6 +97,16 @@ def ask_meeting_date(paths: list[Path]) -> date:
             print("Enter the date as YYYY-MM-DD.")
 
 
+def ask_recording_start() -> datetime:
+    while True:
+        answer = ask("Recording start (local YYYY-MM-DDTHH:MM:SS)")
+        try:
+            return parse_recording_start(answer)
+        except ValueError:
+            pass
+        print("Enter a local date and time as YYYY-MM-DDTHH:MM:SS, without a timezone.")
+
+
 def ask_attendees(fragment: str, chair: str) -> list[str]:
     detected = [name for name in extract_speakers(fragment) if name.casefold() != chair.casefold()]
     print(f"Speakers found: {', '.join(detected) if detected else 'none'}")
@@ -127,7 +142,12 @@ def main() -> None:
 
     input_paths = ask_input_files(input_base)
     meeting_date = ask_meeting_date(input_paths)
-    fragment = build_html_fragment(input_paths, meeting_date)
+    recording_start = (
+        ask_recording_start()
+        if len(input_paths) == 2 and any(is_webvtt(path) for path in input_paths)
+        else None
+    )
+    fragment = build_html_fragment(input_paths, meeting_date, recording_start)
 
     if ask_yes_no("Save the intermediate HTML fragment?", False):
         fragment_base = resolve_path(config.get("fragment_dir", "."), cwd)
