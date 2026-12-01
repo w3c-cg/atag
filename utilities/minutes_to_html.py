@@ -6,7 +6,8 @@ import argparse
 import html
 import re
 from dataclasses import dataclass
-from datetime import datetime, date
+from datetime import datetime, date, time, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Iterable
 
@@ -15,6 +16,13 @@ CHAT_LINE_RE = re.compile(r"^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) 
 CC_LINE_RE = re.compile(r"^\[(?P<speaker>.+?)\] (?P<timestamp>\d{2}:\d{2}:\d{2})$")
 DATE_IN_FILENAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 FILLER_RE = re.compile(r"(?:\b(?:um|uh)\b(?!-)(?:[,.]+)?|\.\.\.|\u2026)", re.IGNORECASE)
+VTT_HEADER_RE = re.compile(r"^WEBVTT(?:[ \t].*)?$")
+VTT_TIMESTAMP = r"(?:(?:\d{2,}):)?[0-5]\d:[0-5]\d\.\d{3}"
+VTT_TIMING_RE = re.compile(
+    rf"^(?P<start>{VTT_TIMESTAMP})[ \t]+-->[ \t]+(?P<end>{VTT_TIMESTAMP})(?:[ \t]+.*)?$"
+)
+VTT_VOICE_RE = re.compile(r"^<v(?:\.[^ >]+)*\s+([^>]+)>(.*)$", re.DOTALL)
+VTT_SPEAKER_RE = re.compile(r"^([^:\n]+):\s*(.*)$", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -143,8 +151,79 @@ def parse_closed_caption_file(path: Path, meeting_date: date) -> list[Message]:
     return messages
 
 
+def is_webvtt(path: Path) -> bool:
+    with path.open(encoding="utf-8-sig") as file:
+        return bool(VTT_HEADER_RE.fullmatch(file.readline().rstrip("\r\n")))
+
+
+def vtt_offset(timestamp: str) -> timedelta:
+    parts = timestamp.split(":")
+    seconds, milliseconds = parts[-1].split(".")
+    return timedelta(
+        hours=int(parts[0]) if len(parts) == 3 else 0,
+        minutes=int(parts[-2]),
+        seconds=int(seconds),
+        milliseconds=int(milliseconds),
+    )
+
+
+class CueTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def parse_webvtt_file(path: Path, recording_start: datetime) -> list[Message]:
+    text = path.read_text(encoding="utf-8-sig")
+    blocks = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip())
+    header = blocks[0].splitlines()
+    if not header or not VTT_HEADER_RE.fullmatch(header[0]):
+        raise ValueError(f"{path}: invalid WebVTT header.")
+
+    messages: list[Message] = []
+    for block in blocks[1:]:
+        lines = block.splitlines()
+        if not lines:
+            continue
+        if lines[0] in ("STYLE", "REGION", "NOTE") or lines[0].startswith(("NOTE ", "NOTE\t")):
+            continue
+        timing_index = 0 if "-->" in lines[0] else 1
+        if timing_index >= len(lines) or not (timing := VTT_TIMING_RE.fullmatch(lines[timing_index])):
+            raise ValueError(f"{path}: invalid WebVTT cue timing in {lines[0]!r}.")
+        start = vtt_offset(timing.group("start"))
+        if vtt_offset(timing.group("end")) <= start:
+            raise ValueError(f"{path}: WebVTT cue end must be after its start.")
+        payload = " ".join(line.strip() for line in lines[timing_index + 1:])
+        speaker_match = VTT_VOICE_RE.match(payload) or VTT_SPEAKER_RE.match(payload)
+        if not speaker_match or not speaker_match.group(1).strip():
+            raise ValueError(f"{path}: WebVTT cue at {timing.group('start')} has no speaker label.")
+        if re.search(r"<v(?:\.[^ >]+)*\s+", speaker_match.group(2)):
+            raise ValueError(f"{path}: WebVTT cue at {timing.group('start')} has multiple voice labels.")
+        speaker = html.unescape(speaker_match.group(1).strip())
+        parser = CueTextParser()
+        parser.feed(speaker_match.group(2))
+        parser.close()
+        timestamp = recording_start + start
+        source_order = len(messages)
+        messages.append(
+            Message(
+                timestamp=timestamp,
+                speaker=speaker,
+                text="".join(parser.parts).strip(),
+                sort_key=(timestamp, source_order),
+                source_order=source_order,
+            )
+        )
+    return messages
+
+
 def identify_source(path: Path) -> str:
-    for line in path.read_text(encoding="utf-8").splitlines():
+    if is_webvtt(path):
+        return "transcript"
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         if not line.strip():
             continue
         if CHAT_LINE_RE.match(line):
@@ -157,12 +236,18 @@ def identify_source(path: Path) -> str:
         return "chat"
     if "caption" in filename or "transcript" in filename:
         return "transcript"
-    raise ValueError(f"Could not identify {path} as a chat or closed caption export.")
+    raise ValueError(f"Could not identify {path} as a chat, closed caption, or WebVTT export.")
 
 
 def date_from_filename(path: Path) -> date | None:
     match = DATE_IN_FILENAME_RE.search(path.name)
     return date.fromisoformat(match.group()) if match else None
+
+
+def parse_recording_start(value: str) -> datetime:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?", value):
+        raise ValueError("Recording start must be a local date and time (YYYY-MM-DDTHH:MM:SS).")
+    return datetime.fromisoformat(value)
 
 
 def merge_messages(messages: Iterable[Message]) -> list[Message]:
@@ -210,7 +295,13 @@ def render_html(messages: Iterable[Message]) -> str:
     return "\n".join(blocks)
 
 
-def build_html_fragment(input_paths: Iterable[Path], meeting_date: date | None = None) -> str:
+def build_html_fragment(
+    input_paths: Iterable[Path],
+    meeting_date: date | None = None,
+    recording_start: datetime | None = None,
+) -> str:
+    if recording_start is not None and recording_start.utcoffset() is not None:
+        raise ValueError("Recording start must be a local date and time without a timezone.")
     chat_path: Path | None = None
     transcript_path: Path | None = None
     for path in input_paths:
@@ -221,23 +312,31 @@ def build_html_fragment(input_paths: Iterable[Path], meeting_date: date | None =
             chat_path = path
         else:
             if transcript_path is not None:
-                raise ValueError("Only one closed caption export can be processed at a time.")
+                raise ValueError("Only one transcript can be processed at a time.")
             transcript_path = path
 
     chat_messages = parse_chat_file(chat_path) if chat_path else []
-    meeting_date = meeting_date or (
-        chat_messages[0].timestamp.date()
-        if chat_messages
-        else date_from_filename(transcript_path) if transcript_path else None
-    )
+    if meeting_date is None and chat_messages:
+        meeting_date = chat_messages[0].timestamp.date()
+    if meeting_date is None and transcript_path:
+        meeting_date = date_from_filename(transcript_path)
+        if meeting_date is None and recording_start is not None:
+            meeting_date = recording_start.date()
     if transcript_path and meeting_date is None:
-        raise ValueError("A transcript without chat data needs --meeting-date or a YYYY-MM-DD date in its filename.")
+        raise ValueError(
+            "A transcript without chat data needs --meeting-date, --recording-start, "
+            "or a YYYY-MM-DD date in its filename."
+        )
 
-    transcript_messages = (
-        parse_closed_caption_file(transcript_path, meeting_date)
-        if transcript_path and meeting_date is not None
-        else []
-    )
+    transcript_messages: list[Message] = []
+    if transcript_path and meeting_date is not None:
+        if is_webvtt(transcript_path):
+            if chat_path and recording_start is None:
+                raise ValueError("Combining WebVTT with chat requires --recording-start.")
+            start = recording_start or datetime.combine(meeting_date, time.min)
+            transcript_messages = parse_webvtt_file(transcript_path, start)
+        else:
+            transcript_messages = parse_closed_caption_file(transcript_path, meeting_date)
     merged = merge_messages(chat_messages + transcript_messages)
     return render_html(merged)
 
@@ -248,12 +347,17 @@ def parse_args() -> argparse.Namespace:
         "input_files",
         type=Path,
         nargs="+",
-        help="One chat export, one closed caption export, or both in either order",
+        help="One chat export, one closed caption or WebVTT transcript, or both in either order",
+    )
+    parser.add_argument(
+        "--recording-start",
+        type=parse_recording_start,
+        help="Local recording start date and time (YYYY-MM-DDTHH:MM:SS); required for WebVTT with chat",
     )
     parser.add_argument(
         "--meeting-date",
         type=date.fromisoformat,
-        help="Meeting date (YYYY-MM-DD), required for transcript-only files without a date in the filename",
+        help="Meeting date (YYYY-MM-DD); inferred from chat, the transcript filename, or --recording-start",
     )
     parser.add_argument("-o", "--output", type=Path, required=True, help="Path to write the HTML fragment")
     return parser.parse_args()
@@ -261,7 +365,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    html_fragment = build_html_fragment(args.input_files, args.meeting_date)
+    html_fragment = build_html_fragment(args.input_files, args.meeting_date, args.recording_start)
     args.output.write_text(html_fragment + "\n", encoding="utf-8")
 
 

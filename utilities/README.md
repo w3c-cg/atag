@@ -2,7 +2,7 @@
 
 Three scripts make up the minutes workflow:
 
-1. `minutes_to_html.py` converts Zoom chat exports and closed-caption transcripts into an HTML fragment. When both files are supplied, entries are ordered by timestamp and adjacent messages from the same speaker and source are combined.
+1. `minutes_to_html.py` converts Zoom chat exports and closed-caption or WebVTT transcripts into an HTML fragment. When both files are supplied, entries are ordered by timestamp and adjacent messages from the same speaker and source are combined.
 2. `html_to_minutes.py` wraps that fragment in `minutes_MonthDay_Year_Template.html` and writes a complete `minutes_MMMdd_YYYY.html` page.
 3. `make_minutes.py` runs both steps in one go, prompting for the input files, meeting date, chair, attendees, template, and output location.
 
@@ -23,8 +23,11 @@ The command accepts one or two input files in either order:
 
 - A Zoom chat export: records begin with a date and time followed by `From ... to Everyone:`.
 - A closed-caption transcript: speaker records begin with `[Speaker name] HH:MM:SS`.
+- A WebVTT transcript: starts with `WEBVTT` and contains timestamped cues with speaker labels such as `Speaker name: text` or `<v Speaker name>text</v>`. The filename can have any extension.
 
-The script detects the input type from its contents. For an empty input, it falls back to the filename: names containing `chat` are treated as chat exports; names containing `caption` or `transcript` are treated as closed-caption exports.
+The script detects the input type from its contents. If the contents do not identify a format, it falls back to the filename: names containing `chat` are treated as chat exports; names containing `caption` or `transcript` are treated as closed-caption exports.
+
+WebVTT cue timestamps are elapsed times from the recording start, not clock times. When combining WebVTT with chat, provide the actual local recording start date and time to align the two; use the recording's start even if it was before the meeting date or crossed midnight. Cues without speaker labels or with multiple voice labels are rejected rather than silently attributed to an attendee.
 
 ## Guided run: `make_minutes.py`
 
@@ -37,6 +40,7 @@ The script asks for each value in turn and shows a default in square brackets; p
 1. **Transcript or chat export** — path to the first input file.
 2. **Second export** — path to the other input file, or Enter to use only one.
 3. **Meeting date** — `YYYY-MM-DD`, pre-filled when an input filename contains a date.
+   When combining WebVTT and chat, also enter the **recording start** as a local date and time (`YYYY-MM-DDTHH:MM:SS`).
 4. **Save the intermediate HTML fragment?** — optionally keep the fragment and choose where to write it.
 5. **Template file** — defaults to `minutes_MonthDay_Year_Template.html` in this directory.
 6. **Chair** — name placed in the `Chair` field.
@@ -103,6 +107,25 @@ python3 minutes_to_html.py --meeting-date 2026-06-01 -o transcript.html
   input/meeting_saved_closed_caption_jun.txt
 ```
 
+### Convert WebVTT
+
+WebVTT can be used on its own with a meeting date:
+
+```sh
+python3 minutes_to_html.py --meeting-date 2026-11-27 -o transcript.html \
+  "input/ATAGCGmeeting'stranscript_11272026.txt"
+```
+
+To combine it with chat, provide the recording's actual local start time (this example time is illustrative):
+
+```sh
+python3 minutes_to_html.py --meeting-date 2026-11-27 \
+  --recording-start 2026-11-27T09:00:00 -o combined.html \
+  "input/ATAGCGmeeting'stranscript_11272026.txt" input/chat.txt
+```
+
+The start time must be in the same local time as the chat timestamps, without a timezone suffix. It is not necessary for WebVTT alone, since only the cue order matters. If provided without a meeting date or chat, its date is also used as the meeting date.
+
 ### Fragment output
 
 The output is an HTML fragment, with one paragraph per merged message:
@@ -156,8 +179,10 @@ The filename is derived from the meeting date as `minutes_MMMdd_YYYY.html`, for 
 
 ## Errors
 
-- Only one chat export and one closed-caption transcript can be processed per command.
-- A transcript supplied without chat data needs `--meeting-date` or a `YYYY-MM-DD` date in its filename.
+- Only one chat export and one transcript (closed-caption or WebVTT) can be processed per command.
+- A transcript supplied without chat data needs `--meeting-date` or a `YYYY-MM-DD` date in its filename; `--recording-start` can also supply the date.
+- Combining WebVTT with chat also requires `--recording-start` with the recording's local start date and time.
+- WebVTT cues must have valid timestamps and a speaker label.
 - An input whose format cannot be identified must have a filename containing `chat`, `caption`, or `transcript`.
 - `html_to_minutes.py` needs `--meeting-date` or a `YYYY-MM-DD` date in the fragment filename.
 - `make_minutes.py` re-asks for any file path that does not exist, any date that is not `YYYY-MM-DD`, and any pair of inputs that turn out to be the same type.

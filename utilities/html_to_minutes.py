@@ -77,9 +77,12 @@ def build_minutes(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Wrap a minutes HTML fragment in the meeting minutes template."
+        description="Wrap a transcript and/or chat HTML fragment in the meeting minutes template."
     )
-    parser.add_argument("fragment", type=Path, help="HTML fragment produced by minutes_to_html.py")
+    parser.add_argument(
+        "fragment", type=Path,
+        help="HTML fragment produced by minutes_to_html.py from chat, captions, or WebVTT",
+    )
     parser.add_argument(
         "--meeting-date",
         type=date.fromisoformat,
