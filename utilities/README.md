@@ -65,6 +65,27 @@ Create `minutes_config.json` beside the scripts, or pass `--config path/to/file.
 
 Every key is optional, and each one only changes a prompt default, so any value can still be overridden during the run.
 
+### Automatic index.html update
+
+After creating a new minutes file, `make_minutes.py` prompts whether to update the repository's `index.html` with a link to the newly created minutes:
+
+```
+Update index.html with link to this minutes file? (y/n) [y]:
+```
+
+- Press **Enter** or type **y** to automatically add the link to `index.html`
+- Type **n** to skip the update
+
+When updating, the script:
+1. Locates the "Meeting Minutes" section in `index.html`
+2. Creates a new list item with the meeting date and link to the minutes file
+3. Inserts the link in chronological order among existing entries
+4. Saves the updated `index.html`
+
+This feature is enabled by default and streamlines the workflow by eliminating the need to manually edit `index.html` after creating new minutes.
+
+
+
 ## Commands: `minutes_to_html.py`
 
 ### Merge chat and transcript

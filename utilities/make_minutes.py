@@ -8,6 +8,7 @@ import json
 import sys
 from datetime import date, datetime
 from pathlib import Path
+import re
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -132,6 +133,66 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+
+def update_index_html(output_path: Path, meeting_date: date) -> None:
+    """Update the index.html file with a link to the newly created minutes file."""
+    index_path = Path.cwd() / "index.html"
+    
+    if not index_path.is_file():
+        print(f"Could not find {index_path}")
+        return
+    
+    index_content = index_path.read_text(encoding="utf-8")
+    
+    # Extract the filename and create the link entry
+    minutes_filename = output_path.name
+    date_str = meeting_date.isoformat()
+    new_link = f'        <li><a href="minutes/{minutes_filename}">{date_str}</a></li>'
+    
+    # Find the position to insert the new link (chronologically ordered)
+    lines = index_content.split('\n')
+    insert_index = -1
+    
+    for i, line in enumerate(lines):
+        # Find the minutes list start
+        if '<h2>Meeting Minutes</h2>' in line:
+            # Look for the opening <ul>
+            for j in range(i, len(lines)):
+                if '<ul>' in lines[j]:
+                    # Now find the right position to insert based on date
+                    for k in range(j + 1, len(lines)):
+                        if '</ul>' in lines[k]:
+                            insert_index = k
+                            break
+                        # Check if this line contains a date
+                        if 'href="minutes/' in lines[k] or 'href="https://www.w3.org/' in lines[k]:
+                            # Extract date from the line (format: >YYYY-MM-DD<)
+                            date_match = re.search(r'>(\d{4}-\d{2}-\d{2})<', lines[k])
+                            if date_match:
+                                existing_date = date_match.group(1)
+                                if date_str > existing_date:
+                                    continue
+                                else:
+                                    insert_index = k
+                                    break
+                            else:
+                                continue
+                    if insert_index != -1:
+                        break
+                    break
+            break
+    
+    if insert_index == -1:
+        print("Could not find the right position in index.html to insert the new link")
+        return
+    
+    # Insert the new link
+    lines.insert(insert_index, new_link)
+    updated_content = '\n'.join(lines)
+    index_path.write_text(updated_content, encoding="utf-8")
+    print(f"Updated {index_path}")
+
+
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
@@ -180,6 +241,9 @@ def main() -> None:
     )
     write_file(output_path, document)
     print(f"Wrote {output_path}")
+    
+    if ask_yes_no("Update index.html with link to this minutes file?", True):
+        update_index_html(output_path, meeting_date)
 
 
 if __name__ == "__main__":
