@@ -136,7 +136,7 @@ def parse_args() -> argparse.Namespace:
 
 def update_index_html(output_path: Path, meeting_date: date) -> None:
     """Update the index.html file with a link to the newly created minutes file."""
-    index_path = Path.cwd() / "index.html"
+    index_path = Path.cwd() / "../index.html"
     
     if not index_path.is_file():
         print(f"Could not find {index_path}")
